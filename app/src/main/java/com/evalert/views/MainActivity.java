@@ -25,7 +25,8 @@ public class MainActivity extends AppCompatActivity {
     private PhoneAudioController audioController;
     private DetectionController detectionController;
     private TextView statusText;
-    private Button startBtn, stopBtn, settingsBtn;
+
+    private Button startBtn, stopBtn, settingsBtn, playBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,6 +45,8 @@ public class MainActivity extends AppCompatActivity {
         startBtn = findViewById(R.id.btnStart);
         stopBtn = findViewById(R.id.btnStop);
         settingsBtn = findViewById(R.id.btnSettings);
+        playBtn = findViewById(R.id.btnPlay);
+
 
         // Initialize audio controller after checking permission
         if (checkPermissions()) {
@@ -60,6 +63,9 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 requestPermissions();
             }
+        });
+        playBtn.setOnClickListener(v -> {
+            audioController.playback();
         });
 
         // Stop listening

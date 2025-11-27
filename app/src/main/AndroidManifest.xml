@@ -12,9 +12,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.EV_Alert_System_FrontEnd"
         tools:targetApi="31" >
-        <activity
-            android:name=".views.Settings"
-            android:exported="false" />
+<!--        <activity-->
+<!--            android:name=".views.Settings"-->
+<!--            android:exported="false" />-->
         <activity
             android:name=".views.MainActivity"
             android:exported="true" >
