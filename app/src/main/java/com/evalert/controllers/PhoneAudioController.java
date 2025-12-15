@@ -8,52 +8,65 @@ import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
+import android.util.Log;
+import com.evalert.models.AudioFrame;
+import com.evalert.models.PlaybackBuffer;
+import com.evalert.utils.AudioPreprocessor;
 
 public class PhoneAudioController {
 
-    // Audio Hardware and State Variables
-    private AudioRecord recorder;
-    private AudioTrack player;
+    public interface FrameListener {
+        void onFrame(AudioFrame frame);
+    }
 
-    // Volatile keywords ensure threads see the most up-to-date state
-    private volatile boolean isListening = false; // Controls the main recording thread loop
-    private volatile boolean isPaused = false;   // Controls if read() is happening
-    private volatile Boolean isPlaying = false;  // Controls playback state
+    private static final int SAMPLE_RATE = 16000;
+    private static final int FRAME_SAMPLES = 400;
+    private static final int FRAME_BYTES = FRAME_SAMPLES * 2;
+    private final PlaybackBuffer playbackBuffer;
+    private final boolean enablePlayback;
+
+    private final AudioRecord recorder;
+    private AudioTrack player;
+    private final FrameListener listener;
+
+    private boolean isRecording = false;
+    private Boolean isPlaying = false;
+
+    private volatile boolean isPaused = false;
 
     private final int sampleRate = 16000; // Hz: Standard for speech recognition
     private final int bufferSize;
     private ByteArrayOutputStream recordedData; // Stores audio data in memory
 
-    /**
-     * Constructor: Initializes AudioRecord and AudioTrack instances.
-     */
-    public PhoneAudioController(Context context) throws SecurityException {
-        // Permission check is crucial before initializing hardware
+    public PhoneAudioController(Context context, boolean enablePlayback, FrameListener listener) {
+        this.enablePlayback = enablePlayback;
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("RECORD_AUDIO permission is not granted!");
         }
+        if (enablePlayback) {
+            playbackBuffer = new PlaybackBuffer(16000 * 2 * 5);
+        } else {
+            playbackBuffer = null;
+        }
+        this.listener = listener;
 
-        // Calculate minimum required buffer size
         bufferSize = AudioRecord.getMinBufferSize(
-                sampleRate,
+                SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
         );
 
-        // Initialize the Audio Recorder
         recorder = new AudioRecord(
                 MediaRecorder.AudioSource.MIC,
-                sampleRate,
+                SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize
         );
-
-        // Initialize the Audio Player
-        player = new AudioTrack(
+                player = new AudioTrack(
                 android.media.AudioManager.STREAM_MUSIC,
-                sampleRate,
+                SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize,
@@ -61,74 +74,63 @@ public class PhoneAudioController {
         );
     }
 
-    /**
-     * Starts the audio recording loop on a new thread.
-     * Only clears data if starting fresh (i.e., recordedData is null).
-     */
     public void startListening() {
-        if (isListening) return; // Already running
+        if (isRecording) return;
 
-        isListening = true;
-        isPaused = false;
-
-        // Only clear previous data if it's a fresh start
-        if (recordedData == null) {
-            recordedData = new ByteArrayOutputStream();
-        }
-
+        isRecording = true;
         recorder.startRecording();
 
-        new Thread(() -> {
-            byte[] buffer = new byte[bufferSize];
-            while (isListening) {
-                if (!isPaused) {
-                    // Read audio data and write to memory
-                    int read = recorder.read(buffer, 0, buffer.length);
-                    if (read > 0) {
-                        recordedData.write(buffer, 0, read);
-                    }
-                } else {
-                    // Sleep to prevent a busy-wait loop while paused
-                    try {
-                        Thread.sleep(100);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
+        new Thread(this::captureLoop).start();
+    }
+    public byte[] getPlaybackSnapshot() {
+        return enablePlayback ? playbackBuffer.snapshot() : null;
+    }
+
+    private void captureLoop() {
+        byte[] readBuffer = new byte[1024];
+        byte[] frameBuffer = new byte[FRAME_BYTES];
+        int frameOffset = 0;
+
+        try {
+            while (isRecording) {
+                int read = recorder.read(readBuffer, 0, readBuffer.length);
+                if (read <= 0) continue;
+
+                for (int i = 0; i < read; i++) {
+                    frameBuffer[frameOffset++] = readBuffer[i];
+
+                    if (frameOffset == FRAME_BYTES) {
+                        AudioFrame frame = AudioPreprocessor.process(frameBuffer);
+                        if (frame != null && listener != null) {
+                            listener.onFrame(frame);
+                        }
+                        frameOffset = 0;
                     }
                 }
             }
-
-            // Final step: Stop the hardware when the loop terminates
-            if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                recorder.stop();
-            }
-        }).start();
+        } catch (Exception e) {
+            Log.e("PhoneAudioController", "PhoneAudioControllerError", e);
+        } finally {
+            recorder.stop();
+        }
     }
 
-    /**
-     * Stops the recording process and terminates the listening thread.
-     */
     public void stopListening() {
-        isListening = false; // Breaks the while loop
-        isPaused = false;    // Reset pause state
+        isRecording = false;  // tell the thread to exit
+        if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+            recorder.stop();  // force stop the recorder
+        }
     }
 
-    /**
-     * Pauses the recording by preventing data read/write, keeping hardware active.
-     */
     public void pauseListening() {
         isPaused = true;
     }
 
-    /**
-     * Resumes the recording by allowing data read/write.
-     */
+
     public void resumeListening() {
         isPaused = false;
     }
 
-    /**
-     * Toggles playback of the recorded audio.
-     */
     public void playback() {
         if (recordedData == null || recordedData.size() == 0) return;
 
@@ -166,27 +168,10 @@ public class PhoneAudioController {
      * Releases hardware resources. Should be called in onDestroy().
      */
     public void release() {
-        if (recorder != null) {
-            recorder.release();
-            recorder = null;
-        }
-        if (player != null) {
-            player.release();
-            player = null;
-        }
+        recorder.release();
     }
-
-    /**
-     * Getter for the current playback status.
-     */
-    public Boolean getIsPlaying() {
+    public boolean getIsPlaying() {
         return isPlaying;
     }
-
-    /**
-     * Getter for the current listening status.
-     */
-    public Boolean getIsListening() {
-        return isListening;
-    }
 }
+
